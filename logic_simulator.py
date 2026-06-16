@@ -2,25 +2,17 @@
 逻辑电路仿真器 (Logic Circuit Simulator)
 =========================================
 
-完整实现一个门级网表仿真器，支持：
-  1. 基本逻辑门 (AND, OR, NOT, XOR, NAND, NOR, XNOR, BUF)
-  2. 组合电路按拓扑顺序求值
-  3. 时序电路逐时钟周期仿真 (D 触发器)
-  4. 组合环路检测
-  5. 多位寄存器仿真
-  6. 多输入变化传播
-
-关键设计原理 (详见代码注释和文件末尾的详细说明)：
-  - 组合电路：通过拓扑排序确保每个门在其所有输入确定后才计算输出
-  - 时序元件：在时钟边沿统一采样并更新状态，利用触发器的"一拍延迟"打破反馈环
-  - 组合环路：不存在合法拓扑序，迭代求值无法收敛，通过拓扑排序失败来检测
-  - 多输入传播：设置所有输入后沿拓扑序重算所有门，自然实现正确的传播
-  - 多位寄存器：多个 D 触发器共享时钟，每个时钟边沿同时更新所有位
+一个实用的门级数字电路仿真工具。
 """
 
 from __future__ import annotations
 from collections import deque
 from typing import List, Optional, Dict, Set, Tuple
+import json
+import sys
+import argparse
+import os
+import time
 
 
 X = "X"
@@ -35,7 +27,7 @@ class Signal:
             Signal._counter += 1
         self.name: str = name
         self.value: str = value
-        self.driven_by: Optional["Gate"] = None
+        self.driven_by: Optional[object] = None
         self.is_input: bool = False
 
     def __repr__(self):
@@ -43,32 +35,13 @@ class Signal:
 
 
 class Gate:
-    """
-    组合逻辑门基类。
-
-    【组合电路按信号依赖的拓扑顺序求值】
-    ─────────────────────────────────
-    组合电路的求值核心问题是：一个门的输出取决于其输入，
-    而输入本身可能是另一个门的输出。因此必须确定一个计算顺序，
-    使得每个门在其所有输入信号都已确定之后才计算输出。
-
-    这正是"拓扑排序"解决的问题：
-    1. 构建有向图：每个门是一个节点，若门 A 的输出是门 B 的输入，则 A → B 有边
-    2. 对该图做拓扑排序，得到一个线性序列
-    3. 按该序列依次计算每个门的输出
-
-    拓扑排序保证：如果 A 的输出被 B 使用，则 A 一定排在 B 前面。
-    因此当计算 B 时，A 的输出已经确定，B 的输入是完备的。
-    """
-
     def __init__(self, inputs: List[Signal], output: Signal, name: Optional[str] = None):
         self.inputs: List[Signal] = inputs
         self.output: Signal = output
         self.name: str = name or self.__class__.__name__
         if output.driven_by is not None:
             raise ValueError(
-                f"Signal '{output.name}' is already driven by "
-                f"'{output.driven_by.name}', cannot also be driven by '{self.name}'"
+                f"Signal '{output.name}' already driven by '{output.driven_by.name}'"
             )
         output.driven_by = self
 
@@ -82,45 +55,31 @@ class Gate:
 class AndGate(Gate):
     def evaluate(self) -> str:
         for s in self.inputs:
-            v = self._resolve(s.value)
-            if v == "0":
-                self.output.value = "0"
-                return "0"
+            if self._resolve(s.value) == "0":
+                self.output.value = "0"; return "0"
         for s in self.inputs:
             if self._resolve(s.value) == X:
-                self.output.value = X
-                return X
-        self.output.value = "1"
-        return "1"
+                self.output.value = X; return X
+        self.output.value = "1"; return "1"
 
 
 class OrGate(Gate):
     def evaluate(self) -> str:
         for s in self.inputs:
-            v = self._resolve(s.value)
-            if v == "1":
-                self.output.value = "1"
-                return "1"
+            if self._resolve(s.value) == "1":
+                self.output.value = "1"; return "1"
         for s in self.inputs:
             if self._resolve(s.value) == X:
-                self.output.value = X
-                return X
-        self.output.value = "0"
-        return "0"
+                self.output.value = X; return X
+        self.output.value = "0"; return "0"
 
 
 class NotGate(Gate):
-    def __init__(self, inp: Signal, output: Signal, name: Optional[str] = None):
-        super().__init__([inp], output, name)
-
     def evaluate(self) -> str:
         v = self._resolve(self.inputs[0].value)
-        if v == X:
-            self.output.value = X
-            return X
-        result = "1" if v == "0" else "0"
-        self.output.value = result
-        return result
+        if v == X: self.output.value = X; return X
+        r = "1" if v == "0" else "0"
+        self.output.value = r; return r
 
 
 class XorGate(Gate):
@@ -128,78 +87,54 @@ class XorGate(Gate):
         ones = 0
         for s in self.inputs:
             v = self._resolve(s.value)
-            if v == X:
-                self.output.value = X
-                return X
-            if v == "1":
-                ones += 1
-        result = "1" if ones % 2 == 1 else "0"
-        self.output.value = result
-        return result
+            if v == X: self.output.value = X; return X
+            if v == "1": ones += 1
+        r = "1" if ones % 2 == 1 else "0"
+        self.output.value = r; return r
 
 
 class NandGate(Gate):
     def evaluate(self) -> str:
         and_val = AndGate.evaluate(self)
-        result = "1" if and_val == "0" else ("0" if and_val == "1" else X)
-        self.output.value = result
-        return result
+        r = "1" if and_val == "0" else ("0" if and_val == "1" else X)
+        self.output.value = r; return r
 
 
 class NorGate(Gate):
     def evaluate(self) -> str:
         or_val = OrGate.evaluate(self)
-        result = "1" if or_val == "0" else ("0" if or_val == "1" else X)
-        self.output.value = result
-        return result
+        r = "1" if or_val == "0" else ("0" if or_val == "1" else X)
+        self.output.value = r; return r
 
 
 class XnorGate(Gate):
     def evaluate(self) -> str:
         xor_val = XorGate.evaluate(self)
-        result = "1" if xor_val == "0" else ("0" if xor_val == "1" else X)
-        self.output.value = result
-        return result
+        r = "1" if xor_val == "0" else ("0" if xor_val == "1" else X)
+        self.output.value = r; return r
 
 
 class BufGate(Gate):
-    def __init__(self, inp: Signal, output: Signal, name: Optional[str] = None):
-        super().__init__([inp], output, name)
-
     def evaluate(self) -> str:
         v = self._resolve(self.inputs[0].value)
-        self.output.value = v
-        return v
+        self.output.value = v; return v
+
+
+GATE_CLASSES: Dict[str, type] = {
+    "AND": AndGate, "OR": OrGate, "NOT": NotGate,
+    "XOR": XorGate, "NAND": NandGate, "NOR": NorGate,
+    "XNOR": XnorGate, "BUF": BufGate,
+}
 
 
 class DFlipFlop:
     """
-    D 触发器 —— 时序电路的核心记忆元件。
+    D 触发器 —— 边沿触发记忆元件。
 
-    【时序元件如何在时钟边沿统一更新状态从而支持反馈】
-    ────────────────────────────────────────────────
-    D 触发器的关键特性是"边沿触发"：
-    - Q 的值只在时钟上升沿（或下降沿）时更新为 D 当前的值
-    - 在时钟周期内的其他时间，Q 保持不变
-
-    这两个特性共同使得反馈环路成为可能：
-    1. "一拍延迟"打破组合环路：
-       假设 Q 驱动某个组合逻辑产生 D，D 又反馈回来。
-       由于 Q 只在时钟边沿才更新，在同一个时钟周期内，
-       Q 是固定的，不会因为 D 的变化而立刻改变，
-       因此组合逻辑可以正常求值（不存在组合环路）。
-    2. "统一更新"保证一致性：
-       所有触发器在同一时钟边沿同时采样 D 并更新 Q，
-       这模拟了真实硬件中同步电路的行为。
-       即使触发器 B 的 Q 被触发器 A 的组合逻辑使用，
-       两者也在同一步完成更新，不会出现部分更新导致的不一致。
-
-    仿真流程（每个时钟周期）：
-    ① 设置外部输入信号
-    ② 按拓扑序求值所有组合逻辑（此时触发器 Q 为旧值，是确定的）
-    ③ 此时所有触发器的 D 端已由组合逻辑计算完毕
-    ④ 在时钟上升沿，所有触发器同时将 Q 更新为 D 的当前值
-    ⑤ 重复 ② 求值组合逻辑（Q 已是新值），得到稳定的输出
+    关键特性：
+    - Q 只在时钟上升沿更新为 D 的值
+    - 在更新之前，必须先"采样"所有触发器的 D 值，再统一更新 Q
+      否则移位寄存器等串联结构会出现数据穿透问题
     """
 
     def __init__(self, d: Signal, q: Signal, name: Optional[str] = None,
@@ -211,10 +146,8 @@ class DFlipFlop:
         q.driven_by = self
         q.value = reset_value
 
-    def clock_edge(self) -> str:
-        new_val = self.d.value if self.d.value in ("0", "1") else self.reset_value
-        self.q.value = new_val
-        return new_val
+    def sample_d(self) -> str:
+        return self.d.value if self.d.value in ("0", "1") else self.reset_value
 
 
 class Circuit:
@@ -264,45 +197,140 @@ class Circuit:
             raise KeyError(f"Signal '{name}' not found")
         return self.signals[name].value
 
-    def get_output(self, name: str) -> str:
-        return self.get_signal(name)
-
-    def read_register(self, prefix: str, width: int) -> int:
-        val = 0
-        for i in range(width):
-            bit_sig = self.signals.get(f"{prefix}_{i}")
-            if bit_sig and bit_sig.value == "1":
-                val |= (1 << i)
-        return val
-
     def snapshot(self) -> Dict[str, str]:
         return {name: sig.value for name, sig in sorted(self.signals.items())}
 
 
+class Waveform:
+    """
+    波形收集器 —— 记录每个信号在每个时间步的值。
+    支持导出为 VCD (Value Change Dump) 或 CSV 表格格式。
+    """
+
+    def __init__(self, circuit: Circuit):
+        self.circuit: Circuit = circuit
+        self.timesteps: List[Dict[str, str]] = []
+        self._prev: Dict[str, str] = {}
+
+    def record(self, label: Optional[str] = None):
+        snap = self.circuit.snapshot()
+        snap_meta = dict(snap)
+        if label:
+            snap_meta["__label__"] = label
+        self.timesteps.append(snap_meta)
+
+    def to_vcd(self, timescale: str = "1ns") -> str:
+        """
+        导出为标准 VCD 格式。VCD 是业界标准波形格式，
+        可被 GTKWave、ModelSim 等工具打开。
+        """
+        lines = []
+        lines.append("$date")
+        lines.append(f"    {time.strftime('%Y-%m-%d %H:%M:%S')}")
+        lines.append("$end")
+        lines.append("$version")
+        lines.append("    Logic Circuit Simulator v1.0")
+        lines.append("$end")
+        lines.append(f"$timescale {timescale} $end")
+
+        sig_to_code: Dict[str, str] = {}
+        code_counter = [0]
+        def next_code():
+            n = code_counter[0]
+            code_counter[0] += 1
+            chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            s = ""
+            m = n
+            while True:
+                s = chars[m % len(chars)] + s
+                m = m // len(chars) - 1
+                if m < 0: break
+            return "!" + s
+
+        lines.append("$scope module logic_sim $end")
+        for sig_name in sorted(self.circuit.signals.keys()):
+            code = next_code()
+            sig_to_code[sig_name] = code
+            sig_type = "input" if self.circuit.signals[sig_name].is_input else (
+                "output" if self.circuit.signals[sig_name] in self.circuit.output_signals else "wire"
+            )
+            lines.append(f"$var {sig_type} 1 {code} {sig_name} $end")
+        lines.append("$upscope $end")
+        lines.append("$enddefinitions $end")
+
+        prev: Dict[str, str] = {}
+        t = 0
+        for step_idx, snap in enumerate(self.timesteps):
+            lines.append(f"#{t}")
+            t += 1
+            changes = False
+            for sig_name in sorted(snap.keys()):
+                if sig_name.startswith("__"): continue
+                if sig_name not in sig_to_code: continue
+                val = snap[sig_name]
+                if val not in ("0", "1"): val = "x"
+                if prev.get(sig_name) != val:
+                    lines.append(f"{val}{sig_to_code[sig_name]}")
+                    prev[sig_name] = val
+                    changes = True
+
+        lines.append(f"#{t}")
+        return "\n".join(lines) + "\n"
+
+    def to_csv(self) -> str:
+        """导出为人类可读的 CSV 表格"""
+        if not self.timesteps:
+            return ""
+        keys = [k for k in sorted(self.timesteps[0].keys()) if not k.startswith("__")]
+        has_label = any("__label__" in s for s in self.timesteps)
+        header = ["step"]
+        if has_label: header.append("label")
+        header.extend(keys)
+        lines = [",".join(header)]
+        for i, snap in enumerate(self.timesteps):
+            row = [str(i)]
+            if has_label:
+                row.append(snap.get("__label__", ""))
+            row.extend(snap.get(k, "") for k in keys)
+            lines.append(",".join(row))
+        return "\n".join(lines) + "\n"
+
+    def to_table(self) -> str:
+        """导出为终端友好的 ASCII 表格"""
+        if not self.timesteps:
+            return "(empty waveform)"
+        keys = [k for k in sorted(self.timesteps[0].keys()) if not k.startswith("__")]
+        has_label = any("__label__" in s for s in self.timesteps)
+
+        col_widths = {}
+        col_widths["step"] = max(4, len(str(len(self.timesteps))))
+        if has_label: col_widths["label"] = 10
+        for k in keys:
+            col_widths[k] = max(len(k), 1)
+
+        def fmt_cell(s: str, w: int) -> str:
+            return s.center(w)
+
+        sep = "+" + "+".join("-" * col_widths[c] for c in (["step"] + (["label"] if has_label else []) + keys)) + "+"
+        out = [sep]
+        header_cells = [fmt_cell("Step", col_widths["step"])]
+        if has_label: header_cells.append(fmt_cell("Label", col_widths["label"]))
+        header_cells.extend(fmt_cell(k, col_widths[k]) for k in keys)
+        out.append("|" + "|".join(header_cells) + "|")
+        out.append(sep)
+
+        for i, snap in enumerate(self.timesteps):
+            cells = [fmt_cell(str(i), col_widths["step"])]
+            if has_label:
+                cells.append(fmt_cell(snap.get("__label__", ""), col_widths["label"]))
+            cells.extend(fmt_cell(snap.get(k, "?"), col_widths[k]) for k in keys)
+            out.append("|" + "|".join(cells) + "|")
+        out.append(sep)
+        return "\n".join(out)
+
+
 class Simulator:
-    """
-    仿真引擎。
-
-    ─────────────────────────────────────────────────────────────────
-    【多个输入变化如何传播到输出】
-    ─────────────────────────────────────────────────────────────────
-    当多个输入同时变化时，仿真器需要确保所有受影响的门
-    都被重新求值，且求值顺序正确。
-
-    本仿真器采用"全量重算"策略：
-    1. 设置所有输入信号的新值
-    2. 按预计算的拓扑序依次求值每个组合门
-    3. 由于拓扑序保证依赖在前，一次遍历即可完成所有传播
-
-    这种方式简单且正确：
-    - 不需要增量标记哪些门需要重算
-    - 一次遍历 O(|Gates|) 即可完成，不会遗漏任何依赖
-    - 拓扑序的正确性保证即使输入同时变化，传播也是确定性的
-
-    另一种增量方式是事件驱动仿真（仅重算输入变化的门），
-    但对于门级仿真，全量重算的简洁性和正确性更有优势。
-    ─────────────────────────────────────────────────────────────────
-    """
+    """仿真引擎"""
 
     def __init__(self, circuit: Circuit):
         self.circuit: Circuit = circuit
@@ -310,23 +338,9 @@ class Simulator:
         self._has_loop: bool = False
         self._loop_signals: Set[str] = set()
         self._computed: bool = False
+        self.waveform: Optional[Waveform] = None
 
     def _build_gate_graph(self) -> Tuple[Dict[Gate, Set[Gate]], Dict[Gate, int]]:
-        """
-        构建门级依赖图：
-        如果门 A 的输出信号被门 B 用作输入，则 A → B 有一条边。
-        D 触发器的 Q 输出也被视为驱动源。
-        """
-        signal_to_gates: Dict[str, List[Gate]] = {}
-        for gate in self.circuit.gates:
-            for inp in gate.inputs:
-                signal_to_gates.setdefault(inp.name, []).append(gate)
-
-        for dff in self.circuit.flip_flops:
-            for gate in self.circuit.gates:
-                if dff.q.name in [s.name for s in gate.inputs]:
-                    signal_to_gates.setdefault(dff.q.name, []).append(gate)
-
         graph: Dict[Gate, Set[Gate]] = {g: set() for g in self.circuit.gates}
         in_degree: Dict[Gate, int] = {g: 0 for g in self.circuit.gates}
 
@@ -338,45 +352,15 @@ class Simulator:
                 if isinstance(source, Gate) and source in graph:
                     if gate not in graph[source]:
                         graph[source].add(gate)
-                        in_degree[gate] = in_degree.get(gate, 0) + 1
-                elif isinstance(source, DFlipFlop):
-                    pass
-
+                        in_degree[gate] += 1
         return graph, in_degree
 
     def _topological_sort(self) -> Tuple[List[Gate], bool, Set[str]]:
-        """
-        【组合环路检测】
-        ─────────────────
-        对组合门图做 Kahn 算法拓扑排序：
-        - 若排序后所有门都被访问 → 无环路，得到合法求值顺序
-        - 若存在未被访问的门 → 存在组合环路
-
-        【纯组合电路中若存在环路为何无法稳定求值】
-        ────────────────────────────────────────────
-        考虑最简单的组合环路：一个反相器 NOT，其输出反馈到自己的输入。
-        假设当前值为 0 → NOT 输出 1 → 1 反馈回输入 → NOT 输出 0 →
-        0 反馈回输入 → NOT 输出 1 → … 无限振荡，永远无法稳定。
-
-        更一般地，组合环路上的信号满足一组联立方程。
-        例如 NOT 环路：x = NOT(x)，即 x = 1-x，即 2x = 1，x = 0.5。
-        在布尔代数中无解——不存在一个布尔值使得 x = NOT(x)。
-
-        从仿真角度看：
-        - 拓扑排序要求图是无环 DAG，环路使排序不可能完成
-        - 迭代求值法中，环路导致信号在 0/1 间反复跳变（振荡）
-          或者在不同初始值下收敛到不同结果（非确定性）
-
-        因此组合环路在数字电路设计中是错误的，必须被检测和消除。
-        真实的反馈必须通过时序元件（触发器）来"打断"。
-        """
         graph, in_degree = self._build_gate_graph()
-
         queue: deque[Gate] = deque()
         for gate in self.circuit.gates:
             if in_degree.get(gate, 0) == 0:
                 queue.append(gate)
-
         order: List[Gate] = []
         while queue:
             gate = queue.popleft()
@@ -387,518 +371,752 @@ class Simulator:
                     queue.append(neighbor)
 
         has_loop = len(order) < len(self.circuit.gates)
-
         loop_signals: Set[str] = set()
         if has_loop:
-            visited_names = {g.output.name for g in order}
+            visited = set(order)
             for gate in self.circuit.gates:
-                if gate not in order:
+                if gate not in visited:
                     loop_signals.add(gate.output.name)
                     for inp in gate.inputs:
                         loop_signals.add(inp.name)
-
         return order, has_loop, loop_signals
 
-    def analyze(self) -> Tuple[bool, Set[str]]:
-        """
-        分析电路：计算拓扑序，检测组合环路。
-        必须在仿真前调用。
-        """
+    def analyze(self, silent: bool = False) -> Tuple[bool, Set[str]]:
         self._topo_order, self._has_loop, self._loop_signals = self._topological_sort()
         self._computed = True
-
-        if self._has_loop:
-            print(f"[ERROR] 检测到组合环路！涉及信号: {sorted(self._loop_signals)}")
-            print("  组合环路意味着存在信号的值循环依赖，无法确定稳定的求值顺序。")
-            print("  若需要反馈，请使用 D 触发器等时序元件打断组合路径。")
-        else:
-            print(f"[OK] 电路分析通过，无组合环路。")
-            print(f"  组合门拓扑序: {' -> '.join(g.name for g in self._topo_order)}")
-
+        if not silent:
+            if self._has_loop:
+                print(f"[ERROR] 组合环路! 涉及信号: {sorted(self._loop_signals)}")
+            else:
+                print(f"[OK] 无组合环路。组合门数: {len(self._topo_order)}, 触发器数: {len(self.circuit.flip_flops)}")
         return self._has_loop, self._loop_signals
 
     def evaluate_combinational(self):
-        """
-        按拓扑序求值所有组合门。
-
-        【拓扑排序求值的过程】
-        每个门按拓扑序依次执行 evaluate()：
-        - 读取输入信号的当前值（已由拓扑序保证在前面计算过）
-        - 计算逻辑结果
-        - 写入输出信号
-
-        由于拓扑排序保证依赖关系，一次遍历即可完成所有门的求值，
-        每个门恰好被计算一次，时间复杂度 O(|Gates|)。
-        """
         if not self._computed:
             self.analyze()
         if self._has_loop:
-            raise RuntimeError(
-                f"存在组合环路，无法求值。涉及信号: {sorted(self._loop_signals)}"
-            )
+            raise RuntimeError(f"存在组合环路: {sorted(self._loop_signals)}")
         for gate in self._topo_order:
             gate.evaluate()
 
     def clock_step(self) -> Dict[str, str]:
         """
-        执行一个完整的时钟周期仿真。
+        执行一个完整的时钟周期。
 
-        【时序电路逐时钟周期仿真的完整流程】
-        ─────────────────────────────────────
-        每个时钟周期分为两个阶段：
-
-        阶段1（时钟边沿前，组合求值）：
-          按拓扑序求值所有组合门。此时触发器 Q 保持上一周期的值，
-          组合逻辑根据 Q（旧值）和外部输入计算出所有中间信号和触发器 D 端的值。
-
-        阶段2（时钟上升沿，状态更新）：
-          所有触发器同时将 Q 更新为 D 的当前值。
-          这模拟了真实硬件中边沿触发同步电路的行为。
-
-        阶段3（时钟边沿后，组合求值）：
-          再次按拓扑序求值所有组合门。此时 Q 已是新值，
-          组合逻辑计算出基于新状态的输出。
-
-        返回时钟边沿后的信号快照。
+        ╔══════════════════════════════════════════════════════╗
+        ║  ★ 时序采样的关键修正 ★                              ║
+        ║                                                      ║
+        ║  旧的 buggy 实现:                                    ║
+        ║    for dff in flip_flops:  dff.clock_edge()          ║
+        ║  问题: 当 DFF1.Q → DFF2.D 时，DFF1 先更新了 Q，     ║
+        ║  导致 DFF2 采样到的是新 Q，而不是上一拍的 Q，        ║
+        ║  出现"数据穿透"——1 拍内数据穿过多个触发器。          ║
+        ║                                                      ║
+        ║  修正后的正确实现:                                   ║
+        ║    ① 先对所有触发器采样 D 值 (全部基于上一拍 Q)      ║
+        ║    ② 再统一把所有 Q 更新为刚才采样的 D 值            ║
+        ║  这样所有触发器基于相同的旧状态同步推进。             ║
+        ╚══════════════════════════════════════════════════════╝
         """
         self.evaluate_combinational()
 
+        sampled = []
         for dff in self.circuit.flip_flops:
-            dff.clock_edge()
+            sampled.append(dff.sample_d())
+
+        for dff, val in zip(self.circuit.flip_flops, sampled):
+            dff.q.value = val
 
         self.evaluate_combinational()
 
         return self.circuit.snapshot()
 
-    def run(self, cycles: int, input_sequence: Optional[List[Dict[str, str]]] = None,
+    def reset(self):
+        for dff in self.circuit.flip_flops:
+            dff.q.value = dff.reset_value
+        for sig in self.circuit.signals.values():
+            if sig.driven_by is None and not sig.is_input:
+                sig.value = X
+        for sig in self.circuit.input_signals:
+            if sig.value not in ("0", "1"):
+                sig.value = X
+        if len(self.circuit.flip_flops) > 0 or len(self.circuit.gates) > 0:
+            self.evaluate_combinational()
+
+    def run(self, cycles: int,
+            input_sequence: Optional[List[Dict[str, str]]] = None,
+            record_waveform: bool = False,
             verbose: bool = True) -> List[Dict[str, str]]:
-        """
-        运行多周期仿真。
-
-        参数：
-          cycles: 时钟周期数
-          input_sequence: 每个周期的输入赋值列表（长度应 ≤ cycles）
-          verbose: 是否打印每周期状态
-
-        【多位触发器构成的寄存器在连续时钟下的状态演变】
-        ─────────────────────────────────────────────────
-        一个 N 位寄存器由 N 个独立的 D 触发器构成，
-        每个触发器负责 1 位（第 i 位触发器的 Q_i 表示寄存器的第 i 位）。
-
-        所有触发器共享同一时钟信号。在每个时钟上升沿：
-        - 第 i 位触发器将 Q_i 更新为 D_i 的当前值
-        - 由于所有触发器在同一时刻更新，寄存器整体"原子地"变化
-
-        例如一个 4 位计数器（初始 0000）：
-          周期 0: Q = 0000 (0)  →  组合逻辑算出 D = 0001 (1)
-          周期 1: Q = 0001 (1)  →  组合逻辑算出 D = 0010 (2)
-          周期 2: Q = 0010 (2)  →  组合逻辑算出 D = 0011 (3)
-          ...
-          周期 15: Q = 1111 (15) → 组合逻辑算出 D = 0000 (0)  (溢出回绕)
-
-        这体现了同步时序电路的核心优势：
-        状态在每个时钟边沿确定性地转移，不受门延迟影响。
-        """
         if not self._computed:
-            self.analyze()
+            self.analyze(silent=not verbose)
         if self._has_loop:
-            raise RuntimeError("存在组合环路，无法仿真")
+            raise RuntimeError("存在组合环路")
 
         history: List[Dict[str, str]] = []
 
+        if record_waveform:
+            self.waveform = Waveform(self.circuit)
+            self.waveform.record(label="init")
+
         if verbose:
-            print(f"\n{'='*60}")
-            print(f" 开始仿真: {self.circuit.name}  ({cycles} 周期)")
-            print(f"{'='*60}")
+            print(f"\n仿真: {self.circuit.name} ({cycles} 周期)")
+            print("-" * 60)
 
         for cycle in range(cycles):
             if input_sequence and cycle < len(input_sequence):
                 self.circuit.set_inputs(input_sequence[cycle])
 
-            snapshot = self.clock_step()
-            history.append(snapshot)
+            snap = self.clock_step()
+            history.append(snap)
+
+            if record_waveform and self.waveform:
+                self.waveform.record(label=f"clk{cycle}")
 
             if verbose:
-                reg_vals = {}
-                for dff in self.circuit.flip_flops:
-                    reg_vals[dff.q.name] = dff.q.value
+                ff_vals = {dff.q.name: dff.q.value for dff in self.circuit.flip_flops}
                 out_vals = {s.name: s.value for s in self.circuit.output_signals}
                 parts = [f"周期{cycle:3d}:"]
-                if reg_vals:
-                    parts.append(f"  寄存器={reg_vals}")
-                if out_vals:
-                    parts.append(f"  输出={out_vals}")
+                if ff_vals: parts.append(f" FF={ff_vals}")
+                if out_vals: parts.append(f" OUT={out_vals}")
                 print(" ".join(parts))
 
         if verbose:
-            print(f"{'='*60}")
-            print(f" 仿真完成")
-            print(f"{'='*60}")
-
+            print("-" * 60)
         return history
 
 
-# ════════════════════════════════════════════════════════════════════
-#  示例电路构建工具
-# ════════════════════════════════════════════════════════════════════
+class NetlistLoader:
+    """从 JSON 网表文件加载电路"""
+
+    @staticmethod
+    def load(path: str) -> Circuit:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return NetlistLoader.from_dict(data)
+
+    @staticmethod
+    def loads(text: str) -> Circuit:
+        data = json.loads(text)
+        return NetlistLoader.from_dict(data)
+
+    @staticmethod
+    def from_dict(data: dict) -> Circuit:
+        """
+        网表 JSON 格式:
+        {
+          "name": "my_circuit",
+          "inputs": ["a", "b", "cin"],
+          "outputs": ["s", "cout"],
+          "signals": ["c1", "s1"],      // 可选，内部线网名
+          "gates": [
+            {"type": "XOR", "inputs": ["a", "b"], "output": "s1", "name": "g1"},
+            {"type": "AND", "inputs": ["a", "b"], "output": "c1"},
+            ...
+          ],
+          "flip_flops": [
+            {"d": "d_in", "q": "q_out", "reset": "0", "name": "dff1"},
+            ...
+          ]
+        }
+        """
+        name = data.get("name", "circuit")
+        circuit = Circuit(name=name)
+
+        input_names = data.get("inputs", [])
+        output_names = data.get("outputs", [])
+        signal_names = data.get("signals", [])
+
+        all_names = set(input_names) | set(output_names) | set(signal_names)
+        for g in data.get("gates", []):
+            all_names.update(g.get("inputs", []))
+            all_names.add(g["output"])
+        for ff in data.get("flip_flops", []):
+            all_names.add(ff["d"])
+            all_names.add(ff["q"])
+
+        for n in all_names:
+            circuit.add_signal(n)
+
+        for n in input_names:
+            circuit.signals[n].is_input = True
+            circuit.input_signals.append(circuit.signals[n])
+
+        for n in output_names:
+            circuit.output_signals.append(circuit.signals[n])
+
+        for g in data.get("gates", []):
+            gtype = g["type"].upper()
+            if gtype not in GATE_CLASSES:
+                raise ValueError(f"未知门类型: {gtype}")
+            cls = GATE_CLASSES[gtype]
+            in_sigs = [circuit.signals[i] for i in g["inputs"]]
+            out_sig = circuit.signals[g["output"]]
+            gname = g.get("name")
+            circuit.add_gate(cls(in_sigs, out_sig, name=gname))
+
+        for ff in data.get("flip_flops", []):
+            d_sig = circuit.signals[ff["d"]]
+            q_sig = circuit.signals[ff["q"]]
+            reset = ff.get("reset", "0")
+            fname = ff.get("name")
+            circuit.add_flip_flop(DFlipFlop(d_sig, q_sig, name=fname, reset_value=reset))
+
+        return circuit
+
 
 def build_half_adder(circuit: Circuit, a: Signal, b: Signal,
                     sum_out: Signal, carry_out: Signal):
-    """半加器: sum = a XOR b, carry = a AND b"""
     circuit.add_gate(XorGate([a, b], sum_out, name="HA_XOR"))
     circuit.add_gate(AndGate([a, b], carry_out, name="HA_AND"))
 
 
 def build_full_adder(circuit: Circuit, a: Signal, b: Signal, cin: Signal,
                      sum_out: Signal, cout: Signal):
-    """全加器: 使用两个半加器 + 一个 OR 门"""
     s1 = circuit.add_signal(f"fa_s1_{a.name}_{b.name}")
     c1 = circuit.add_signal(f"fa_c1_{a.name}_{b.name}")
     c2 = circuit.add_signal(f"fa_c2_{a.name}_{b.name}")
-
     build_half_adder(circuit, a, b, s1, c1)
     build_half_adder(circuit, s1, cin, sum_out, c2)
     circuit.add_gate(OrGate([c1, c2], cout, name="FA_OR"))
 
 
-def build_ripple_carry_adder(width: int = 4) -> Tuple[Circuit, List[Signal], List[Signal]]:
-    """
-    构建 N 位行波进位加法器 (Ripple-Carry Adder)。
-
-    结构：N 个全加器串联，低位的进位输出连接到高位的进位输入。
-    这是一个纯组合电路示例，演示：
-    - 多级组合逻辑的拓扑排序求值
-    - 信号依赖链的自动传播
-    """
+def build_ripple_carry_adder(width: int = 4) -> Circuit:
     circuit = Circuit(name=f"RCA{width}")
-
-    a_bits = [circuit.add_input(f"a_{i}") for i in range(width)]
-    b_bits = [circuit.add_input(f"b_{i}") for i in range(width)]
-    s_bits = [circuit.add_output(f"s_{i}") for i in range(width)]
+    for i in range(width):
+        circuit.add_input(f"a_{i}")
+        circuit.add_input(f"b_{i}")
+        circuit.add_output(f"s_{i}")
+    circuit.add_output(f"c_{width - 1}")
     c_in = circuit.add_signal("cin")
     c_in.value = "0"
-
     carry = c_in
     for i in range(width):
-        c_out = circuit.add_output(f"c_{i}") if i == width - 1 else circuit.add_signal(f"c_{i}")
-        build_full_adder(circuit, a_bits[i], b_bits[i], carry, s_bits[i], c_out)
+        c_out = circuit.signals[f"c_{width - 1}"] if i == width - 1 else circuit.add_signal(f"c_{i}")
+        build_full_adder(circuit, circuit.signals[f"a_{i}"],
+                         circuit.signals[f"b_{i}"], carry,
+                         circuit.signals[f"s_{i}"], c_out)
         carry = c_out
-
-    return circuit, a_bits, b_bits
+    return circuit
 
 
 def build_counter(width: int = 4) -> Circuit:
-    """
-    构建 N 位同步计数器。
-
-    结构：每个位由一个 D 触发器和递增逻辑构成。
-    第 i 位翻转条件：所有低位都为 1（即进位链全为 1）。
-
-    这是一个时序电路示例，演示：
-    - 触发器如何打断反馈环路，使递增逻辑的组合路径无环
-    - 每个时钟边沿寄存器整体更新
-    - 多位寄存器在连续时钟下的状态演变
-    """
     circuit = Circuit(name=f"Counter{width}")
-
-    q_bits = []
-    d_bits = []
+    q_bits, d_bits = [], []
     for i in range(width):
         d = circuit.add_signal(f"d_{i}")
         q = circuit.add_signal(f"q_{i}")
         circuit.add_output(f"q_{i}")
-        dff = DFlipFlop(d, q, name=f"DFF_{i}", reset_value="0")
-        circuit.add_flip_flop(dff)
-        d_bits.append(d)
-        q_bits.append(q)
-
+        circuit.add_flip_flop(DFlipFlop(d, q, name=f"DFF_{i}", reset_value="0"))
+        d_bits.append(d); q_bits.append(q)
     for i in range(width):
         if i == 0:
-            circuit.add_gate(NotGate(q_bits[0], d_bits[0], name=f"INV_0"))
+            circuit.add_gate(NotGate([q_bits[0]], d_bits[0], name=f"INV_0"))
         else:
-            carry_name = f"carry_{i}"
-            carry_sig = circuit.add_signal(carry_name)
+            carry_sig = circuit.add_signal(f"carry_{i}")
             if i == 1:
                 circuit.add_gate(AndGate([q_bits[0]], carry_sig, name=f"AND_carry_1"))
             else:
                 prev_carry = circuit.signals[f"carry_{i - 1}"]
                 circuit.add_gate(AndGate([prev_carry, q_bits[i - 1]], carry_sig, name=f"AND_carry_{i}"))
             circuit.add_gate(XorGate([q_bits[i], carry_sig], d_bits[i], name=f"XOR_{i}"))
+    return circuit
 
+
+def build_shift_register(width: int = 4) -> Circuit:
+    """
+    构建 N 位移位寄存器: 串行输入，并行输出
+    D_in -> DFF_0 -> DFF_1 -> DFF_2 -> ... -> DFF_N
+
+    这是检验时序采样是否正确的关键用例。
+    如果正确实现"先采样后更新"，则每拍数据只移动一级：
+      clk0: D_in=1 → Q0=1, Q1=0, Q2=0, Q3=0
+      clk1: D_in=0 → Q0=0, Q1=1, Q2=0, Q3=0
+      clk2: D_in=0 → Q0=0, Q1=0, Q2=1, Q3=0
+      ...
+    如果有 bug (逐个更新)，数据会在一拍内穿透所有级。
+    """
+    circuit = Circuit(name=f"ShiftReg{width}")
+    d_in = circuit.add_input("d_in")
+    prev_q = d_in
+    qs = []
+    for i in range(width):
+        d_sig = circuit.add_signal(f"d_{i}")
+        q_sig = circuit.add_signal(f"q_{i}")
+        circuit.add_output(f"q_{i}")
+        circuit.add_gate(BufGate([prev_q], d_sig, name=f"BUF_{i}"))
+        circuit.add_flip_flop(DFlipFlop(d_sig, q_sig, name=f"DFF_{i}", reset_value="0"))
+        qs.append(q_sig)
+        prev_q = q_sig
     return circuit
 
 
 def build_loop_example() -> Circuit:
-    """
-    构建一个包含组合环路的错误电路（两个 NOT 门首尾相连）。
-    用于演示组合环路的检测。
-    """
     circuit = Circuit(name="CombinationalLoop")
-
     a = circuit.add_signal("a")
     b = circuit.add_signal("b")
-
-    circuit.add_gate(NotGate(a, b, name="NOT1"))
-    circuit.add_gate(NotGate(b, a, name="NOT2"))
-
+    circuit.add_gate(NotGate([a], b, name="NOT1"))
+    circuit.add_gate(NotGate([b], a, name="NOT2"))
     return circuit
 
 
-def int_to_bits(value: int, width: int) -> Dict[str, str]:
-    """将整数转换为位信号字典"""
-    result = {}
-    for i in range(width):
-        result[f"_{i}"] = "1" if (value >> i) & 1 else "0"
-    return result
-
-
 def bits_to_int(snapshot: Dict[str, str], prefix: str, width: int) -> int:
-    """从信号快照中提取多位整数值"""
     val = 0
     for i in range(width):
-        key = f"{prefix}_{i}"
-        if key in snapshot and snapshot[key] == "1":
+        if snapshot.get(f"{prefix}_{i}") == "1":
             val |= (1 << i)
     return val
 
 
-# ════════════════════════════════════════════════════════════════════
-#  主程序：运行示例
-# ════════════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════════
+#  自检测试套件
+# ═══════════════════════════════════════════════════════════════════
+
+class TestResult:
+    def __init__(self, name: str, passed: bool, message: str = ""):
+        self.name = name
+        self.passed = passed
+        self.message = message
+
+    def __repr__(self):
+        status = "PASS" if self.passed else "FAIL"
+        return f"[{status}] {self.name}" + (f"  — {self.message}" if self.message else "")
+
+
+def test_ripple_carry_adder() -> TestResult:
+    """测试 4 位行波进位加法器的正确性"""
+    circuit = build_ripple_carry_adder(4)
+    sim = Simulator(circuit)
+    sim.analyze(silent=True)
+
+    test_cases = [(0, 0), (1, 0), (3, 5), (7, 8), (15, 1), (9, 6), (15, 15)]
+    for a_val, b_val in test_cases:
+        a_dict = {f"a_{i}": "1" if (a_val >> i) & 1 else "0" for i in range(4)}
+        b_dict = {f"b_{i}": "1" if (b_val >> i) & 1 else "0" for i in range(4)}
+        circuit.set_inputs({**a_dict, **b_dict})
+        sim.evaluate_combinational()
+        s_val = bits_to_int(circuit.snapshot(), "s", 4)
+        c_val = circuit.get_signal(f"c_3")
+        total = s_val + (int(c_val) << 4) if c_val in ("0", "1") else s_val
+        expected = a_val + b_val
+        if total != expected:
+            return TestResult("Ripple Carry Adder", False,
+                              f"{a_val} + {b_val} = {total}, expected {expected}")
+    return TestResult("Ripple Carry Adder", True, "all test cases pass")
+
+
+def test_counter() -> TestResult:
+    """测试 4 位同步计数器从 0 计到 16 再回绕"""
+    circuit = build_counter(4)
+    sim = Simulator(circuit)
+    sim.analyze(silent=True)
+    sim.reset()
+
+    expected = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2]
+    for i in range(len(expected)):
+        snap = sim.clock_step()
+        got = bits_to_int(snap, "q", 4)
+        if got != expected[i]:
+            return TestResult("4-bit Counter", False,
+                              f"cycle {i}: got {got}, expected {expected[i]}")
+    return TestResult("4-bit Counter", True, "counts correctly from 0..15, wraps to 0")
+
+
+def test_shift_register() -> TestResult:
+    """
+    ★ 关键测试：验证时序采样修正是否生效 ★
+
+    用 4 位移位寄存器，输入 1, 0, 0, 0, 0:
+      - clk0 后: Q = 1000 (第 0 级捕获 1)
+      - clk1 后: Q = 0100 (1 移到第 1 级)
+      - clk2 后: Q = 0010 (1 移到第 2 级)
+      - clk3 后: Q = 0001 (1 移到第 3 级)
+      - clk4 后: Q = 0000 (1 移出)
+
+    如果时序 bug 存在 (逐个更新触发器)，数据会在 clk0 就穿透到 Q3=1。
+    """
+    circuit = build_shift_register(4)
+    sim = Simulator(circuit)
+    sim.analyze(silent=True)
+    sim.reset()
+
+    inputs = ["1", "0", "0", "0", "0"]
+    expected_list = [
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [0, 0, 1, 0],
+        [0, 0, 0, 1],
+        [0, 0, 0, 0],
+    ]
+    for i, (inp, expected) in enumerate(zip(inputs, expected_list)):
+        circuit.set_input("d_in", inp)
+        snap = sim.clock_step()
+        got = [1 if snap.get(f"q_{j}") == "1" else 0 for j in range(4)]
+        if got != expected:
+            return TestResult("Shift Register (Timing)", False,
+                              f"cycle {i}: got {got}, expected {expected}. "
+                              "Data may be punching through multiple stages in one cycle.")
+    return TestResult("Shift Register (Timing)", True,
+                      "data shifts exactly one stage per clock edge, no punch-through")
+
+
+def test_combinational_loop() -> TestResult:
+    """测试组合环路检测是否生效"""
+    circuit = build_loop_example()
+    sim = Simulator(circuit)
+    has_loop, _ = sim.analyze(silent=True)
+    if not has_loop:
+        return TestResult("Combinational Loop Detection", False,
+                          "failed to detect loop in two NOT gates connected in ring")
+    raised = False
+    try:
+        sim.evaluate_combinational()
+    except RuntimeError:
+        raised = True
+    if not raised:
+        return TestResult("Combinational Loop Detection", False,
+                          "evaluate_combinational did not raise on loop")
+    return TestResult("Combinational Loop Detection", True,
+                      "correctly detects ring of NOT gates and blocks evaluation")
+
+
+def test_waveform_export() -> TestResult:
+    """测试波形导出 (VCD 和 CSV) 是否生成合法内容"""
+    circuit = build_counter(2)
+    sim = Simulator(circuit)
+    sim.analyze(silent=True)
+    sim.reset()
+    sim.run(4, record_waveform=True, verbose=False)
+
+    if sim.waveform is None:
+        return TestResult("Waveform Export", False, "waveform not created")
+
+    vcd = sim.waveform.to_vcd()
+    if "$timescale" not in vcd or "$var" not in vcd:
+        return TestResult("Waveform Export", False, "VCD missing required headers")
+
+    csv_text = sim.waveform.to_csv()
+    if "step" not in csv_text:
+        return TestResult("Waveform Export", False, "CSV missing header")
+
+    return TestResult("Waveform Export", True, "VCD and CSV both generated")
+
+
+def test_netlist_roundtrip() -> TestResult:
+    """测试 JSON 网表的加载是否生成等价电路"""
+    netlist_json = """
+    {
+      "name": "HalfAdder",
+      "inputs": ["a", "b"],
+      "outputs": ["s", "c"],
+      "gates": [
+        {"type": "XOR", "inputs": ["a", "b"], "output": "s", "name": "xor1"},
+        {"type": "AND", "inputs": ["a", "b"], "output": "c", "name": "and1"}
+      ]
+    }
+    """
+    circuit = NetlistLoader.loads(netlist_json)
+    sim = Simulator(circuit)
+    sim.analyze(silent=True)
+
+    for a, b in [(0, 0), (0, 1), (1, 0), (1, 1)]:
+        circuit.set_inputs({"a": str(a), "b": str(b)})
+        sim.evaluate_combinational()
+        expected_s = a ^ b
+        expected_c = a & b
+        got_s = int(circuit.get_signal("s")) if circuit.get_signal("s") in ("0", "1") else -1
+        got_c = int(circuit.get_signal("c")) if circuit.get_signal("c") in ("0", "1") else -1
+        if got_s != expected_s or got_c != expected_c:
+            return TestResult("Netlist Loader", False,
+                              f"a={a}, b={b}: s={got_s}, c={got_c}, expected s={expected_s}, c={expected_c}")
+    return TestResult("Netlist Loader", True, "half-adder from JSON netlist works correctly")
+
+
+ALL_TESTS = [
+    test_ripple_carry_adder,
+    test_counter,
+    test_shift_register,
+    test_combinational_loop,
+    test_waveform_export,
+    test_netlist_roundtrip,
+]
+
+
+def run_self_tests() -> int:
+    """运行所有内置自检，打印报告，返回失败数"""
+    print("=" * 70)
+    print(f"  逻辑电路仿真器 自检  (共 {len(ALL_TESTS)} 项)")
+    print("=" * 70)
+    passed = 0
+    failed = 0
+    for test_fn in ALL_TESTS:
+        try:
+            result = test_fn()
+        except Exception as e:
+            result = TestResult(test_fn.__name__, False, f"exception: {e}")
+        print(f"  {result}")
+        if result.passed:
+            passed += 1
+        else:
+            failed += 1
+    print("=" * 70)
+    print(f"  结果: {passed} 通过, {failed} 失败 / 共 {len(ALL_TESTS)} 项")
+    print("=" * 70)
+    return failed
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  命令行接口
+# ═══════════════════════════════════════════════════════════════════
+
+def parse_input_vector(vec_str: str) -> Dict[str, str]:
+    """
+    解析输入向量字符串，支持格式:
+      "a=1,b=0,cin=1"          → {'a': '1', 'b': '0', 'cin': '1'}
+      "a=0101,b=0011"          (会自动展开成逐位)
+    """
+    result: Dict[str, str] = {}
+    for part in vec_str.split(","):
+        part = part.strip()
+        if not part: continue
+        if "=" not in part:
+            raise ValueError(f"无法解析输入: '{part}', 应为 name=value")
+        name, value = part.split("=", 1)
+        name = name.strip()
+        value = value.strip()
+        if len(value) > 1 and all(c in "01" for c in value):
+            bits = value[::-1]
+            for i, b in enumerate(bits):
+                result[f"{name}_{i}"] = b
+        else:
+            result[name] = value
+    return result
+
+
+def parse_input_sequence_file(path: str) -> List[Dict[str, str]]:
+    """从文件加载输入序列，每行一个输入向量 (逗号或空格分隔)"""
+    result = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            result.append(parse_input_vector(line))
+    return result
+
+
+def main_cli(argv: Optional[List[str]] = None):
+    parser = argparse.ArgumentParser(
+        prog="logic_sim",
+        description="逻辑电路仿真器 —— 支持组合/时序电路、VCD 波形、自检"
+    )
+    sub = parser.add_subparsers(dest="command", help="子命令")
+
+    p_test = sub.add_parser("selftest", help="运行内置自检测试")
+
+    p_sim = sub.add_parser("simulate", help="从网表文件仿真电路")
+    p_sim.add_argument("-n", "--netlist", required=True, help="JSON 网表文件路径")
+    p_sim.add_argument("-c", "--cycles", type=int, default=1, help="时钟周期数 (时序电路)")
+    p_sim.add_argument("-i", "--inputs", default=None,
+                       help='输入向量, 如 "a=1,b=0" 或 "a=0101,b=0011"')
+    p_sim.add_argument("-f", "--inputs-file", default=None,
+                       help="输入序列文件, 每行一个输入向量")
+    p_sim.add_argument("-o", "--output", default=None,
+                       help="输出 VCD/CSV 波形文件路径 (按扩展名判断)")
+    p_sim.add_argument("-t", "--table", action="store_true",
+                       help="在终端打印波形表格")
+    p_sim.add_argument("--analyze-only", action="store_true",
+                       help="只分析电路 (检查环路)，不仿真")
+
+    p_ex = sub.add_parser("demo", help="运行内置演示电路")
+    p_ex.add_argument("demo_name", nargs="?", default="all",
+                      choices=["all", "adder", "counter", "shiftreg", "loop", "register"],
+                      help="要运行的演示 (默认 all)")
+
+    args = parser.parse_args(argv)
+
+    if args.command is None:
+        parser.print_help()
+        return 0
+
+    if args.command == "selftest":
+        failures = run_self_tests()
+        return 0 if failures == 0 else 1
+
+    if args.command == "demo":
+        return run_demos(args.demo_name)
+
+    if args.command == "simulate":
+        if not os.path.exists(args.netlist):
+            print(f"[ERROR] 网表文件不存在: {args.netlist}")
+            return 2
+        try:
+            circuit = NetlistLoader.load(args.netlist)
+        except Exception as e:
+            print(f"[ERROR] 加载网表失败: {e}")
+            return 3
+
+        sim = Simulator(circuit)
+        has_loop, loop_sigs = sim.analyze()
+        if args.analyze_only:
+            return 1 if has_loop else 0
+        if has_loop:
+            print("[ERROR] 存在组合环路，终止仿真")
+            return 1
+
+        sim.reset()
+
+        input_sequence = None
+        if args.inputs_file:
+            if not os.path.exists(args.inputs_file):
+                print(f"[ERROR] 输入文件不存在: {args.inputs_file}")
+                return 2
+            input_sequence = parse_input_sequence_file(args.inputs_file)
+        elif args.inputs:
+            single = parse_input_vector(args.inputs)
+            input_sequence = [single] * args.cycles
+
+        record = bool(args.output) or args.table
+        history = sim.run(args.cycles, input_sequence=input_sequence,
+                          record_waveform=record, verbose=True)
+
+        if args.output and sim.waveform:
+            ext = os.path.splitext(args.output)[1].lower()
+            if ext == ".vcd":
+                content = sim.waveform.to_vcd()
+            elif ext == ".csv":
+                content = sim.waveform.to_csv()
+            else:
+                content = sim.waveform.to_vcd()
+            with open(args.output, "w", encoding="utf-8") as f:
+                f.write(content)
+            print(f"[OK] 波形已写入 {args.output}")
+
+        if args.table and sim.waveform:
+            print()
+            print(sim.waveform.to_table())
+
+        return 0
+
+    return 0
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  内置演示 (兼容旧的交互式演示)
+# ═══════════════════════════════════════════════════════════════════
 
 def demo_ripple_carry_adder():
-    """演示 1：4 位行波进位加法器（纯组合电路）"""
     print("\n" + "═" * 70)
-    print("  演示 1：4 位行波进位加法器（纯组合电路，拓扑排序求值）")
+    print("  演示 1：4 位行波进位加法器 (纯组合)")
     print("═" * 70)
-
     width = 4
-    circuit, a_bits, b_bits = build_ripple_carry_adder(width)
+    circuit = build_ripple_carry_adder(width)
     sim = Simulator(circuit)
     sim.analyze()
-
-    test_cases = [
-        (3, 5), (7, 8), (15, 1), (0, 0), (9, 6),
-    ]
-
-    print(f"\n{'a':>6} + {'b':>6} = {'sum':>6}  (carry={ 'carry' })")
-    print("-" * 40)
-
-    for a_val, b_val in test_cases:
+    print(f"\n  {'a':>4} + {'b':>4} = {'sum':>5}  c_out")
+    print("  " + "-" * 32)
+    for a_val, b_val in [(3, 5), (7, 8), (15, 1), (0, 0), (9, 6), (15, 15)]:
         a_dict = {f"a_{i}": "1" if (a_val >> i) & 1 else "0" for i in range(width)}
         b_dict = {f"b_{i}": "1" if (b_val >> i) & 1 else "0" for i in range(width)}
         circuit.set_inputs({**a_dict, **b_dict})
-
         sim.evaluate_combinational()
-
         s_val = bits_to_int(circuit.snapshot(), "s", width)
         c_val = circuit.get_signal(f"c_{width - 1}")
         total = s_val + (int(c_val) << width) if c_val in ("0", "1") else s_val
-        print(f"  {a_val:>4} + {b_val:>4} = {total:>4}  (carry={c_val})")
-
-    print("\n  求值原理：仿真器对组合门做拓扑排序，确保每个门在其所有")
-    print("  输入确定后才计算输出。行波进位链中，低位全加器排在高位")
-    print("  之前，进位信号沿拓扑序自然传播。")
+        print(f"  {a_val:>4} + {b_val:>4} = {total:>5}  {c_val:>3}")
 
 
 def demo_counter():
-    """演示 2：4 位同步计数器（时序电路，逐周期仿真）"""
     print("\n" + "═" * 70)
-    print("  演示 2：4 位同步计数器（时序电路，D 触发器逐周期仿真）")
+    print("  演示 2：4 位同步计数器 (时序)")
     print("═" * 70)
-
-    width = 4
-    circuit = build_counter(width)
+    circuit = build_counter(4)
     sim = Simulator(circuit)
     sim.analyze()
-
-    print(f"\n  初始状态: Q = {bits_to_int(circuit.snapshot(), 'q', width)}")
-
-    print("\n  寄存器状态演变（每位 D 触发器在时钟边沿同时更新）：")
-    print(f"  {'周期':>4} | {'Q[3:0]':>8} | {'十进制':>6}")
-    print("  " + "-" * 28)
-
+    sim.reset()
+    print(f"\n  初始状态: Q = {bits_to_int(circuit.snapshot(), 'q', 4)}")
+    print(f"\n  {'周期':>4} | {'Q':>6} | 十进制")
+    print("  " + "-" * 26)
     for cycle in range(20):
-        snapshot = sim.clock_step()
-        q_val = bits_to_int(snapshot, "q", width)
-        q_bin = format(q_val, f'0{width}b')
-        print(f"  {cycle + 1:>4} | {q_bin:>8} | {q_val:>6}")
-
-    print(f"\n  每个时钟上升沿：所有 4 个 D 触发器同时将 Q 更新为 D，")
-    print(f"  寄存器整体原子地递增。计数器从 0 计到 15 后回绕到 0。")
+        snap = sim.clock_step()
+        q_val = bits_to_int(snap, "q", 4)
+        q_bin = format(q_val, "04b")
+        print(f"  {cycle + 1:>4} | {q_bin:>6} | {q_val:>4}")
 
 
-def demo_multi_input_propagation():
-    """演示 3：多输入同时变化的传播"""
+def demo_shift_register():
     print("\n" + "═" * 70)
-    print("  演示 3：多输入同时变化的传播")
+    print("  演示 3：4 位移位寄存器 (★ 验证时序采样修正)")
     print("═" * 70)
-
-    width = 4
-    circuit, a_bits, b_bits = build_ripple_carry_adder(width)
+    circuit = build_shift_register(4)
     sim = Simulator(circuit)
     sim.analyze()
-
-    print("\n  当 a 和 b 的所有位同时改变时，仿真器一次性设置所有输入，")
-    print("  然后沿拓扑序重算所有门，自然实现正确的多输入传播。")
-    print()
-
-    test_cases = [
-        ({f"a_{i}": "0" for i in range(width)},
-         {f"b_{i}": "0" for i in range(width)}, "a=0, b=0"),
-        ({f"a_{i}": "1" if i == 0 else "0" for i in range(width)},
-         {f"b_{i}": "1" if i == 0 else "0" for i in range(width)}, "a=1, b=1"),
-        ({f"a_{i}": "1" for i in range(width)},
-         {f"b_{i}": "1" for i in range(width)}, "a=15, b=15"),
-        ({f"a_{i}": "1" if (5 >> i) & 1 else "0" for i in range(width)},
-         {f"b_{i}": "1" if (10 >> i) & 1 else "0" for i in range(width)}, "a=5, b=10"),
-    ]
-
-    for a_dict, b_dict, desc in test_cases:
-        circuit.set_inputs({**a_dict, **b_dict})
-        sim.evaluate_combinational()
-        s_val = bits_to_int(circuit.snapshot(), "s", width)
-        c_val = circuit.get_signal(f"c_{width - 1}")
-        a_val = bits_to_int(circuit.snapshot(), "a", width)
-        b_val = bits_to_int(circuit.snapshot(), "b", width)
-        print(f"  {desc:>14} → sum={s_val}, carry={c_val}")
-
-    print("\n  不论多少个输入同时变化，拓扑排序一次遍历即可完成传播，")
-    print("  不需要增量标记或多次迭代。")
+    sim.reset()
+    print("\n  输入序列: 1, 0, 0, 0, 0 (d_in)")
+    print("  正确行为: 每拍数据只移动一级")
+    print("  若存在时序 bug: 数据会在一拍内穿透到最后一级\n")
+    print(f"  {'周期':>4} | d_in | Q0 Q1 Q2 Q3")
+    print("  " + "-" * 30)
+    inputs = ["1", "0", "0", "0", "0"]
+    for cycle, inp in enumerate(inputs):
+        circuit.set_input("d_in", inp)
+        snap = sim.clock_step()
+        qs = "  ".join(snap.get(f"q_{i}", "?") for i in range(4))
+        print(f"  {cycle + 1:>4} |   {inp}  | {qs}")
 
 
 def demo_loop_detection():
-    """演示 4：组合环路检测"""
     print("\n" + "═" * 70)
     print("  演示 4：组合环路检测")
     print("═" * 70)
-
     circuit = build_loop_example()
     sim = Simulator(circuit)
-    has_loop, loop_sigs = sim.analyze()
-
-    print(f"\n  电路结构：两个 NOT 门首尾相连 (a → NOT → b → NOT → a)")
-    print(f"  检测结果：{'存在环路' if has_loop else '无环路'}")
-    print(f"  涉及信号: {sorted(loop_sigs)}")
-    print()
-    print("  为什么组合环路无法稳定求值：")
-    print("  ┌─────────────────────────────────────────────────────┐")
-    print("  │ 假设 a=0 → NOT → b=1 → NOT → a=0 ✓ 看似一致     │")
-    print("  │ 但若 a=1 → NOT → b=0 → NOT → a=1 ✓ 也一致       │")
-    print("  │ 两个解互相矛盾，不存在唯一稳定值！                   │")
-    print("  │                                                      │")
-    print("  │ 更糟的是环形振荡器：如果考虑门延迟，                 │")
-    print("  │ a=0 → b=1 → a=0 → b=1 → ... 无限振荡              │")
-    print("  │ 永远无法收敛到一个稳定状态。                         │")
-    print("  └─────────────────────────────────────────────────────┘")
-    print()
-    print("  检测方法：对组合门的依赖图做拓扑排序 (Kahn 算法)。")
-    print("  如果排序后仍有门未被访问，说明这些门之间存在循环依赖，")
-    print("  即存在组合环路。正常电路中反馈必须通过 D 触发器打断。")
-
+    has_loop, sigs = sim.analyze()
+    print(f"\n  电路: 两个 NOT 门首尾相连 (NOT(a)=b, NOT(b)=a)")
+    print(f"  检测结果: {'有环路' if has_loop else '无环路'}")
+    print(f"  涉及信号: {sorted(sigs)}")
     try:
         sim.evaluate_combinational()
     except RuntimeError as e:
-        print(f"\n  尝试求值时报错: {e}")
-        print("  这证明了组合环路确实无法求值。")
+        print(f"  求值被正确拒绝: {e}")
 
 
-def demo_register_evolution():
-    """演示 5：多位寄存器在连续时钟下的状态演变"""
+def demo_register_waveform():
     print("\n" + "═" * 70)
-    print("  演示 5：4 位寄存器（加载使能）的连续时钟仿真")
+    print("  演示 5：计数器 + VCD 波形导出")
     print("═" * 70)
-
-    circuit = Circuit(name="Register4_with_Load")
-
-    d_bits = []
-    q_bits = []
-    for i in range(4):
-        d_in = circuit.add_input(f"d_in_{i}")
-        d = circuit.add_signal(f"d_{i}")
-        q = circuit.add_signal(f"q_{i}")
-        circuit.add_output(f"q_{i}")
-        dff = DFlipFlop(d, q, name=f"DFF_{i}", reset_value="0")
-        circuit.add_flip_flop(dff)
-        d_bits.append(d)
-        q_bits.append(q)
-
-    load = circuit.add_input("load")
-
-    for i in range(4):
-        d_in = circuit.signals[f"d_in_{i}"]
-        mux_out = circuit.add_signal(f"mux_{i}")
-        circuit.add_gate(OrGate([
-            circuit.add_signal(f"mux_a_{i}"),
-            circuit.add_signal(f"mux_b_{i}")
-        ], mux_out, name=f"MUX_OR_{i}"))
-
-    circuit.gates.clear()
-    circuit.signals = {k: v for k, v in circuit.signals.items()
-                       if not k.startswith("mux_")}
-
-    d_bits.clear()
-    for i in range(4):
-        d_in = circuit.signals[f"d_in_{i}"]
-        q = circuit.signals[f"q_{i}"]
-        load = circuit.signals["load"]
-        d = circuit.signals[f"d_{i}"]
-
-        sel_d = circuit.add_signal(f"sel_d_{i}")
-        sel_q = circuit.add_signal(f"sel_q_{i}")
-        not_load = circuit.add_signal(f"not_load_{i}")
-
-        circuit.add_gate(AndGate([d_in, load], sel_d, name=f"AND_d_{i}"))
-        circuit.add_gate(NotGate(load, not_load, name=f"NOT_load_{i}"))
-        circuit.add_gate(AndGate([q, not_load], sel_q, name=f"AND_q_{i}"))
-        circuit.add_gate(OrGate([sel_d, sel_q], d, name=f"MUX_{i}"))
-
+    circuit = build_counter(3)
     sim = Simulator(circuit)
     sim.analyze()
-
-    print("\n  寄存器带加载使能：load=1 时加载 d_in，load=0 时保持当前值")
-    print(f"  {'周期':>4} | {'load':>4} | {'d_in':>6} | {'Q':>6} | 说明")
-    print("  " + "-" * 50)
-
-    sequence = [
-        (1, 5, "加载 5"),
-        (0, 9, "保持（不加载）"),
-        (0, 9, "保持"),
-        (1, 9, "加载 9"),
-        (1, 15, "加载 15"),
-        (0, 0, "保持"),
-        (1, 0, "加载 0"),
-        (0, 7, "保持"),
-        (1, 7, "加载 7"),
-        (0, 3, "保持"),
-    ]
-
-    for cycle, (load_val, d_in_val, desc) in enumerate(sequence):
-        circuit.set_input("load", str(load_val))
-        for i in range(4):
-            circuit.set_input(f"d_in_{i}", "1" if (d_in_val >> i) & 1 else "0")
-
-        snapshot = sim.clock_step()
-        q_val = bits_to_int(snapshot, "q", 4)
-        q_bin = format(q_val, "04b")
-        d_bin = format(d_in_val, "04b")
-
-        print(f"  {cycle + 1:>4} | {load_val:>4} | {d_bin:>6} | {q_bin:>6} | {desc}")
-
+    sim.reset()
+    sim.run(10, record_waveform=True, verbose=False)
     print()
-    print("  关键观察：所有 4 个 D 触发器在同一时钟边沿同时更新，")
-    print("  寄存器值是原子变化的。load=0 时，MUX 选择 Q 反馈回 D，")
-    print("  此时 Q->D->Q 形成'保持'路径，但通过触发器的一拍延迟")
-    print("  打断了组合环路，因此是合法的时序反馈。")
+    if sim.waveform:
+        print(sim.waveform.to_table())
+        vcd_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "counter_waveform.vcd")
+        with open(vcd_path, "w", encoding="utf-8") as f:
+            f.write(sim.waveform.to_vcd())
+        print(f"\n  [OK] VCD 波形已写入: {vcd_path}")
+        print("  可用 GTKWave 等工具打开查看")
+
+
+def run_demos(which: str) -> int:
+    mapping = {
+        "adder": demo_ripple_carry_adder,
+        "counter": demo_counter,
+        "shiftreg": demo_shift_register,
+        "loop": demo_loop_detection,
+        "register": demo_register_waveform,
+    }
+    if which == "all":
+        for fn in mapping.values():
+            fn()
+    else:
+        mapping[which]()
+    print("\n" + "═" * 70)
+    print("  演示完成")
+    print("═" * 70)
+    return 0
 
 
 if __name__ == "__main__":
-    demo_ripple_carry_adder()
-    demo_counter()
-    demo_multi_input_propagation()
-    demo_loop_detection()
-    demo_register_evolution()
-
-    print("\n" + "═" * 70)
-    print("  全部演示完成")
-    print("═" * 70)
+    sys.exit(main_cli())

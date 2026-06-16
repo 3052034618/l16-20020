@@ -1,0 +1,19 @@
+{
+  "name": "ShiftRegister4",
+  "description": "4-bit serial-in parallel-out shift register. Data shifts one stage per clock edge",
+  "inputs": ["d_in"],
+  "outputs": ["q_0", "q_1", "q_2", "q_3"],
+  "signals": ["d_0", "d_1", "d_2", "d_3"],
+  "gates": [
+    {"type": "BUF", "inputs": ["d_in"], "output": "d_0", "name": "buf_0"},
+    {"type": "BUF", "inputs": ["q_0"],  "output": "d_1", "name": "buf_1"},
+    {"type": "BUF", "inputs": ["q_1"],  "output": "d_2", "name": "buf_2"},
+    {"type": "BUF", "inputs": ["q_2"],  "output": "d_3", "name": "buf_3"}
+  ],
+  "flip_flops": [
+    {"d": "d_0", "q": "q_0", "reset": "0", "name": "dff_0"},
+    {"d": "d_1", "q": "q_1", "reset": "0", "name": "dff_1"},
+    {"d": "d_2", "q": "q_2", "reset": "0", "name": "dff_2"},
+    {"d": "d_3", "q": "q_3", "reset": "0", "name": "dff_3"}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "CombinationalLoop",
+  "description": "Example of a combinational loop (two NOT gates connected in a ring) - should be detected as illegal",
+  "signals": ["a", "b"],
+  "gates": [
+    {"type": "NOT", "inputs": ["a"], "output": "b", "name": "not1"},
+    {"type": "NOT", "inputs": ["b"], "output": "a", "name": "not2"}
+  ]
+}

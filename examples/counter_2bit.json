@@ -1,0 +1,16 @@
+{
+  "name": "Counter2bit",
+  "description": "2-bit synchronous counter that increments on every clock edge",
+  "inputs": [],
+  "outputs": ["q_0", "q_1"],
+  "signals": ["d_0", "d_1", "carry_1"],
+  "gates": [
+    {"type": "NOT", "inputs": ["q_0"], "output": "d_0", "name": "inv_0"},
+    {"type": "AND", "inputs": ["q_0"], "output": "carry_1", "name": "and_c1"},
+    {"type": "XOR", "inputs": ["q_1", "carry_1"], "output": "d_1", "name": "xor_1"}
+  ],
+  "flip_flops": [
+    {"d": "d_0", "q": "q_0", "reset": "0", "name": "dff_0"},
+    {"d": "d_1", "q": "q_1", "reset": "0", "name": "dff_1"}
+  ]
+}

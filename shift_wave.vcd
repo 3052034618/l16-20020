@@ -1,0 +1,74 @@
+$date
+    2026-06-17 05:11:09
+$end
+$version
+    Logic Circuit Simulator v1.0
+$end
+$timescale 1ns $end
+$scope module logic_sim $end
+$var wire 1 !a d_0 $end
+$var wire 1 !b d_1 $end
+$var wire 1 !c d_2 $end
+$var wire 1 !d d_3 $end
+$var input 1 !e d_in $end
+$var output 1 !f q_0 $end
+$var output 1 !g q_1 $end
+$var output 1 !h q_2 $end
+$var output 1 !i q_3 $end
+$upscope $end
+$enddefinitions $end
+#0
+x!a
+0!b
+0!c
+0!d
+x!e
+0!f
+0!g
+0!h
+0!i
+#1
+1!a
+1!b
+1!e
+1!f
+#2
+1!c
+1!g
+#3
+0!a
+0!b
+1!d
+0!e
+0!f
+1!h
+#4
+1!a
+1!b
+0!c
+1!e
+1!f
+0!g
+1!i
+#5
+0!a
+0!b
+1!c
+0!d
+0!e
+0!f
+1!g
+0!h
+#6
+0!c
+1!d
+0!g
+1!h
+0!i
+#7
+0!d
+0!h
+1!i
+#8
+0!i
+#9

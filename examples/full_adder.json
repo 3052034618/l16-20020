@@ -1,0 +1,14 @@
+{
+  "name": "FullAdder",
+  "description": "1-bit full adder with carry-in and carry-out",
+  "inputs": ["a", "b", "cin"],
+  "outputs": ["s", "cout"],
+  "signals": ["s1", "c1", "c2"],
+  "gates": [
+    {"type": "XOR", "inputs": ["a", "b"], "output": "s1"},
+    {"type": "AND", "inputs": ["a", "b"], "output": "c1"},
+    {"type": "XOR", "inputs": ["s1", "cin"], "output": "s"},
+    {"type": "AND", "inputs": ["s1", "cin"], "output": "c2"},
+    {"type": "OR",  "inputs": ["c1", "c2"], "output": "cout"}
+  ]
+}

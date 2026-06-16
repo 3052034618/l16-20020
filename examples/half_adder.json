@@ -1,0 +1,10 @@
+{
+  "name": "HalfAdder",
+  "description": "1-bit half adder: s = a XOR b, c = a AND b",
+  "inputs": ["a", "b"],
+  "outputs": ["s", "c"],
+  "gates": [
+    {"type": "XOR", "inputs": ["a", "b"], "output": "s", "name": "xor_sum"},
+    {"type": "AND", "inputs": ["a", "b"], "output": "c", "name": "and_carry"}
+  ]
+}
